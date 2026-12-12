@@ -1,0 +1,30 @@
+# 公開するものだけを並べる。ゲームのデータ・英語の原文（orig/・work/・text/src/・text/batches/・text/review/）、
+# 翻訳の作業ファイル、フォントの入手物、ビルドの出力（build/・dist/。配布物は Releases に置く）は公開しない
+/*
+!/.gitignore
+!/.gitattributes
+!/LICENSE
+!/README.md
+!/release/
+!/fonts/
+/fonts/*
+!/fonts/OFL.txt
+!/text/
+/text/*
+!/text/ja/
+!/text/fixes.json
+!/text/cine_fixes.json
+!/text/glossary.md
+!/tools/
+/tools/*
+!/tools/prepare.py
+!/tools/build_data.py
+!/tools/bigindex.py
+!/tools/mul.py
+!/tools/drm.py
+!/tools/cdrm.py
+!/tools/tex.py
+!/tools/jptext.py
+!/tools/mkfont.py
+!/tools/TruJpPatch.cs
+!/tools/make_release.py

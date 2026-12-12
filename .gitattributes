@@ -1,0 +1,9 @@
+*.bat text eol=crlf
+*.py text eol=lf
+*.cs text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+# 配布物の元はバイト列をそのまま保つ（README.txt は BOM 付き CRLF、apply.ps1 は BOM 付き）
+release/README.txt -text
+*.ps1 -text
+fonts/OFL.txt -text
