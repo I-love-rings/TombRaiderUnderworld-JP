@@ -371,7 +371,8 @@ public static class TruJpPatch
                 var add = Encoding.UTF8.GetBytes(JA_LANG.ToString() + "\r" + m.Ja + "\r" + EN_LANG.ToString() + "\r" + en + "\r");
                 body.Write(txt, 0, txt.Length);
                 body.Write(add, 0, add.Length);
-                body.WriteByte(0);
+                // ゲームは字幕の直後を 16 バイト境界に切り上げた位置を次のフレームの先頭として読む。
+                // そのため詰め物は 0〜15 バイトにする（終端の 0 は付けない。ゲームが自分で付ける）
                 while (body.Length % 16 != 0) body.WriteByte(0);
                 var nb = body.ToArray();
                 W32(nb, q - 4, (uint)(txt.Length + add.Length));
