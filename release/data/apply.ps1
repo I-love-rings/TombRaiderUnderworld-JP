@@ -1,5 +1,5 @@
 ﻿# Tomb Raider: Underworld 日本語化パッチ（GOG 版）
-# 使い方: bat から呼ばれます。 -Mode apply / revert / ja / en
+# 使い方: bat から呼ばれます。 -Mode apply / revert
 param([string]$Mode = 'apply')
 $ErrorActionPreference = 'Stop'
 $dataDir = $PSScriptRoot
@@ -40,37 +40,52 @@ function Set-RegDword($name, [int]$value) {
     New-ItemProperty -Path $regKey -Name $name -Value $value -PropertyType DWord -Force | Out-Null
 }
 
-function Set-Japanese($backupDir) {
+$asiName = 'TombRaiderUnderworld_JP.asi'
+$JA = 5
+
+function Test-AsiLoader($game) {
+    # GOG 版の binkw32.dll は Ultimate ASI Loader（.asi を読み込む）
+    $p = Join-Path $game 'binkw32.dll'
+    if (-not (Test-Path $p)) { return $false }
+    $t = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($p))
+    return $t.Contains('ultimate-asi-loader')
+}
+
+function Save-Registry($backupDir) {
     $saved = Join-Path $backupDir 'registry.txt'
     if (-not (Test-Path $saved)) {
         $lang = Get-RegDword 'Language'
         $sub = Get-RegDword 'SubtitleLanguage'
         "Language=$lang`r`nSubtitleLanguage=$sub" | Set-Content -Path $saved -Encoding UTF8
     }
-    # 日本語はゲーム内メニューの「ENGLISH」の枠（言語 0）に入っている
-    Set-RegDword 'Language' 0
-    Set-RegDword 'SubtitleLanguage' 0
+}
+
+function ConvertTo-Int32($v) {
+    $v = [int64]$v
+    if ($v -gt [int]::MaxValue) { $v = $v - 4294967296 }
+    return [int]$v
 }
 
 function Restore-Registry($backupDir) {
+    # 日本語（5）になっている設定だけを、パッチを当てる前の値（なければ英語）に戻す
     $saved = Join-Path $backupDir 'registry.txt'
-    $lang = 0; $sub = -1
+    $lang0 = 0; $sub0 = 0
     if (Test-Path $saved) {
         foreach ($l in Get-Content $saved) {
-            if ($l -match '^Language=(-?\d+)$') { $lang = [int64]$matches[1] }
-            if ($l -match '^SubtitleLanguage=(-?\d+)$') { $sub = [int64]$matches[1] }
+            if ($l -match '^Language=(-?\d+)$') { $lang0 = ConvertTo-Int32 $matches[1] }
+            if ($l -match '^SubtitleLanguage=(-?\d+)$') { $sub0 = ConvertTo-Int32 $matches[1] }
         }
     }
-    if ($lang -eq 5 -or $lang -eq 12 -or $lang -eq 11) { $lang = 0 }
-    if ($sub -eq 5 -or $sub -eq 12 -or $sub -eq 11) { $sub = -1 }
-    if ($sub -gt [int]::MaxValue) { $sub = $sub - 4294967296 }
-    if ($lang -gt [int]::MaxValue) { $lang = $lang - 4294967296 }
-    Set-RegDword 'Language' ([int]$lang)
-    Set-RegDword 'SubtitleLanguage' ([int]$sub)
+    if ($lang0 -eq $JA -or $lang0 -eq 12) { $lang0 = 0 }
+    if ($sub0 -eq $JA -or $sub0 -eq 12) { $sub0 = 0 }
+    $lang = Get-RegDword 'Language'
+    $sub = Get-RegDword 'SubtitleLanguage'
+    if ($null -ne $lang -and (ConvertTo-Int32 $lang) -eq $JA) { Set-RegDword 'Language' $lang0 }
+    if ($null -ne $sub -and (ConvertTo-Int32 $sub) -eq $JA) { Set-RegDword 'SubtitleLanguage' $sub0 }
 }
 
 function Test-Patched($path) {
-    # 日本語フォント入りの generalbank（英語の枠のマスク）があれば日本語化済み
+    # 日本語化済みの patch.000 か（v2: 日本語専用のマスク / v1: 英語の枠に日本語を入れたもの）
     $fs = [IO.File]::OpenRead($path)
     try {
         $br = New-Object IO.BinaryReader($fs)
@@ -80,8 +95,9 @@ function Test-Patched($path) {
         for ($i = 0; $i -lt $n; $i++) {
             $br.ReadUInt32() | Out-Null; $br.ReadUInt32() | Out-Null
             $m = $br.ReadUInt32(); $br.ReadUInt32() | Out-Null
-            if ($hashes[$i] -eq 3014307798 -and $m -eq 4294965217) { return $true }
-            if ($m -eq 0x20 -or $m -eq 0x1020) { return $true }  # 以前の版
+            if ($m -eq 4294959136) { return $true }                                 # 0xffffe020（v2）
+            if ($hashes[$i] -eq 3014307798 -and $m -eq 4294965217) { return $true }  # v1
+            if ($m -eq 0x20 -or $m -eq 0x1020) { return $true }                      # v1 より前の試作
         }
         return $false
     } finally { $fs.Close() }
@@ -97,6 +113,9 @@ try {
     switch ($Mode) {
         'apply' {
             Test-GameRunning
+            if (-not (Test-AsiLoader $game)) {
+                throw 'ゲームのフォルダに ASI Loader（GOG 版の binkw32.dll）が見つかりません。このパッチは GOG 版専用です。'
+            }
             if (-not (Test-Path $backupDir)) { New-Item -ItemType Directory -Path $backupDir | Out-Null }
             if (-not (Test-Path $backupPatch)) {
                 if (Test-Patched $patch) { throw 'patch.000 はすでに日本語化されていますが、バックアップが見つかりません。GOG Galaxy の「ファイルの検証/修復」で元に戻してから実行してください。' }
@@ -104,37 +123,33 @@ try {
                 Copy-Item $patch $backupPatch
             }
             $drive = (Get-Item $game).PSDrive
-            if ($drive -and $drive.Free -lt 700MB) { throw 'ドライブの空き容量が足りません（700MB 以上必要です）。' }
+            if ($drive -and $drive.Free -lt 100MB) { throw 'ドライブの空き容量が足りません（100MB 以上必要です）。' }
             $cs = [IO.File]::ReadAllText((Join-Path $dataDir 'TruJpPatch.cs'), [Text.Encoding]::UTF8)
             Add-Type -TypeDefinition $cs -ReferencedAssemblies System.IO.Compression
             $logger = [TruJpPatch+Logger] { param($s) Write-Host $s }
             [TruJpPatch]::Apply($game, $backupPatch, $dataDir, $patch, $logger)
-            Set-Japanese $backupDir
+            Copy-Item (Join-Path $dataDir $asiName) (Join-Path $game $asiName) -Force
+            Say "$asiName を置きました。"
+            Save-Registry $backupDir
+            Set-RegDword 'Language' $JA
+            Set-RegDword 'SubtitleLanguage' $JA
             Say ''
-            Say '日本語化パッチを当てました。ゲームの言語を日本語に設定しました。'
+            Say '日本語化パッチを当てました。ゲームの言語と字幕を日本語に設定しました。'
         }
         'revert' {
             Test-GameRunning
+            $asi = Join-Path $game $asiName
             if (-not (Test-Path $backupPatch)) { throw 'バックアップが見つかりません（日本語化パッチは当たっていないようです）。' }
             Copy-Item $backupPatch $patch -Force
+            if (Test-Path $asi) { Remove-Item $asi }
+            $log = Join-Path $game 'TombRaiderUnderworld_JP.log'
+            if (Test-Path $log) { Remove-Item $log }
             Restore-Registry $backupDir
             Remove-Item $backupPatch
             $rs = Join-Path $backupDir 'registry.txt'
             if (Test-Path $rs) { Remove-Item $rs }
             if (-not (Get-ChildItem $backupDir)) { Remove-Item $backupDir }
             Say '元の状態に戻しました。'
-        }
-        'ja' {
-            if (-not (Test-Path $backupPatch)) { throw '先に「日本語化パッチを当てる.bat」を実行してください。' }
-            Set-Japanese $backupDir
-            Say 'ゲームの言語を日本語にしました。'
-        }
-        'en' {
-            if (-not (Test-Path $backupPatch)) { throw '日本語化パッチが当たっていません。' }
-            # 英語はゲーム内メニューの「English」（元の Nederlands の枠、言語 11）に移してある
-            Set-RegDword 'Language' 11
-            Set-RegDword 'SubtitleLanguage' 11
-            Say 'ゲームの言語を英語にしました。'
         }
         default { throw "不明なモード: $Mode" }
     }

@@ -7,3 +7,4 @@
 release/README.txt -text
 *.ps1 -text
 fonts/OFL.txt -text
+*.c text eol=lf

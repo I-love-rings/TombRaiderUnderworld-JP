@@ -1,6 +1,6 @@
 # 日本語フォント（グリフ表＋DXT5 テクスチャ）を作る
 # 使い方: python mkfont.py <charset.txt> <出力フォルダ>
-# 出力: jp_glyphs.bin（12 バイト×n のグリフ表。ボタン記号は含まない）, jp_font.pcd（PCD9 テクスチャ）, preview.png
+# 出力: jp_glyphs.bin（12 バイト×n のグリフ表。日本語と目印 0x1E だけ）, jp_font.pcd（PCD9 テクスチャ。上端は空き）, preview.png
 import sys, os, struct
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -10,32 +10,29 @@ FONT_INDEX = 0
 SIZE = 38               # px
 CELL_H = 46             # 元フォントのグリフ高さ（DTP +8）
 ROW_H = 49              # 行の間隔（元フォントと同じ）
-BASELINE = 37           # セル上端からのベースライン位置（元フォントに合わせる）
+BASELINE = 36           # セル上端からのベースライン位置（元フォントの H の下端 36 行目に合わせる）
 TEX_W = 2048
 GAP = 2
 
+ORIG_AREA_H = 152      # テクスチャ上端の、元フォントのグリフを並べ直す領域（適用時に作る。4 の倍数）
+BREAK_CP = 0x1e        # 改行位置の目印（幅 0）
+
 def build(chars, outdir, preview=None):
+    """日本語グリフだけのテクスチャを作る。上端 ORIG_AREA_H 行は空けておく（適用時に元のグリフを置く）"""
     font = ImageFont.truetype(FONT, SIZE, index=FONT_INDEX)
     ascent, descent = font.getmetrics()
-    chars = sorted(set(chars) - {' ', '\n', '\u00a0'})
-    glyphs = []
-    # 0x20 は幅 0（折り返し位置の目印）。w=1 で透明な列を指す
-    x, y = 0, 0
+    chars = sorted(set(chars) - {' ', '\n', '\u00a0', chr(BREAK_CP)})
     cells = []
     for ch in chars:
-        if ch == '\u2002':
-            adv = round(font.getlength(' ')) + 1
-        elif ch == '\u3000':
+        if ch == '\u3000':
             adv = SIZE + 1
         else:
             adv = round(font.getlength(ch)) + 1
-        w = adv + 1
-        cells.append((ch, w))
-    # 配置
+        cells.append((ch, adv + 1))   # 送り幅 = w - 1（字間 0 のフォントとして使う）
     placed = []
-    px = 2; py = 2
-    # 最初に 0x20 用の透明 1px を確保
-    space_pos = (0, 0)
+    px = 2; py = ORIG_AREA_H
+    # 目印（0x1E）用の透明な 1px 列
+    brk = (px, py); px += 1 + GAP
     for ch, w in cells:
         if px + w + GAP > TEX_W:
             px = 2; py += ROW_H
@@ -48,9 +45,8 @@ def build(chars, outdir, preview=None):
     img = Image.new('L', (TEX_W, tex_h), 0)
     dr = ImageDraw.Draw(img)
     for ch, w, gx, gy in placed:
-        if ch in ('\u2002', '\u3000'):
+        if ch == '\u3000':
             continue
-        # ベースラインを BASELINE に合わせる（Pillow の text は上端が ascent 基準）
         bbox = font.getbbox(ch)
         ox = gx
         if bbox[0] < 0:
@@ -62,12 +58,14 @@ def build(chars, outdir, preview=None):
         mask[gy:gy + CELL_H, gx:gx + w] = True
     a = np.array(img)
     a[~mask] = 0
-    glyph_bin = b''
-    entries = [(0x20, 1, 0, 0)]
+    assert not a[:ORIG_AREA_H].any()
+    entries = [(BREAK_CP, 1, brk[0], brk[1])]
     for ch, w, gx, gy in placed:
         entries.append((ord(ch), w, gx, gy))
     entries.sort()
+    glyph_bin = b''
     for cp, w, gx, gy in entries:
+        assert w < 256
         glyph_bin += struct.pack('<IBBHHBB', cp, w, 0, gx, gy, 0xff, 0)
     os.makedirs(outdir, exist_ok=True)
     open(os.path.join(outdir, 'jp_glyphs.bin'), 'wb').write(glyph_bin)
@@ -76,7 +74,6 @@ def build(chars, outdir, preview=None):
     open(os.path.join(outdir, 'jp_font.pcd'), 'wb').write(hdr + dxt)
     if preview:
         Image.fromarray(a).save(preview)
-    # DXT5 を戻して確認用
     print('glyphs', len(entries), 'tex', TEX_W, tex_h, 'used rows to', total_h, 'dxt bytes', len(dxt))
     return entries
 

@@ -1,5 +1,6 @@
-// Tomb Raider: Underworld 日本語化パッチ 適用処理
+// Tomb Raider: Underworld 日本語化パッチ 適用処理（v2）
 // 元の patch.000（バックアップ）と bigfile から日本語用データを作り、新しい patch.000 を書き出す。
+// 日本語は言語 5 として追加する（英語・オランダ語などの既存の言語はそのまま残す）。
 // Windows PowerShell 5.1 の Add-Type（C# 5）でコンパイルできる書き方にしている。
 using System;
 using System.Collections.Generic;
@@ -9,20 +10,21 @@ using System.Text;
 
 public static class TruJpPatch
 {
-    // ゲーム内メニューで選べるのは、自分専用の locals.bin がある言語（英・仏・独・伊・西・蘭）だけ。
-    // そこで「ENGLISH」の枠（言語 0）に日本語を入れ、英語は「Nederlands」の枠（言語 11）に移す。
-    const int JA_LANG = 0;                   // 日本語を入れる言語番号（字幕のタグ）
-    const int EN_LANG = 11;                  // 英語を移す言語番号（字幕のタグ）
-    const uint MASK_NL_LOCALS = 0xffffffe0;  // 「Nederlands」の枠の locals.bin
-    const int LABEL_EN_ID = 110;             // メニューの言語名（英語の枠）
-    const int LABEL_NL_ID = 119;             // メニューの言語名（オランダ語の枠）
-    const uint HASH_LOCALS = 0x7cd333d3;    // pc-w\local\locals.bin
-    const uint HASH_GENERALBANK = 0xb3aaafd6; // pc-w\generalbank.drm
+    const int JA_LANG = 5;                     // 日本語の言語番号（エンジンにもともとある番号）
+    const uint JA_BIT = 1u << JA_LANG;
+    const uint MASK_JA = 0xffffe020;           // 日本語専用のファイル（仏・独などの専用ファイルと同じ上位ビット）
+    const int LABEL_JA_ID = 118;               // メニューの言語名（使われていない「Hungarian」の枠を使う）
+    const string LABEL_JA = "日本語";
+    const uint HASH_LOCALS = 0x7cd333d3;       // pc-w\local\locals.bin
+    const uint HASH_GENERALBANK = 0xb3aaafd6;  // pc-w\generalbank.drm
     const uint HASH_PREVONTR_SCH = 0xa58f6e5c; // \tr8\local\localization\movies\prevontr.sch
     const uint MASK_EN_LOCALS = 0xfffff7e1;
-    const uint MASK_EN_VOICE = 0xffffffe1;
     const int FONT_DTP_SECTION_ID = 0x2e;
     const int FONT_TEX_SECTION_ID = 0x6d;
+    const int OPTIONS_SCRIPT_ID = 130;         // オプション＞オーディオ/ビジュアル画面のスクリプト
+    const int ORIG_AREA_H = 152;               // 新しいフォントテクスチャの上端の、元のグリフを並べ直す領域
+    const int ROW_H = 49, CELL_H = 46, GAP = 2;
+    const int ORIG_SPACING = 4;                // 元フォントの字間（グリフ幅に焼き込む）
 
     public delegate void Logger(string s);
     static Logger log;
@@ -203,71 +205,6 @@ public static class TruJpPatch
         public byte[] Data;
     }
 
-    static byte[] ReplaceFont(byte[] drm, byte[] glyphs, byte[] tex)
-    {
-        int cnt = (int)U32(drm, 0x14);
-        uint nameSize = U32(drm, 4), padSize = U32(drm, 8);
-        var secs = new List<Section>();
-        int p = 24;
-        for (int i = 0; i < cnt; i++)
-        {
-            var s = new Section();
-            Buffer.BlockCopy(drm, p, s.Header, 0, 20);
-            secs.Add(s);
-            p += 20;
-        }
-        int namesPos = p;
-        p += (int)(nameSize + padSize);
-        foreach (var s in secs)
-        {
-            s.Reloc = new byte[s.RelocSize];
-            Buffer.BlockCopy(drm, p, s.Reloc, 0, s.Reloc.Length); p += s.Reloc.Length;
-            s.Data = new byte[s.Size];
-            Buffer.BlockCopy(drm, p, s.Data, 0, s.Data.Length); p += s.Data.Length;
-        }
-        if (p != drm.Length) throw new Exception("generalbank の形式が想定と違います");
-        Section dtp = null, tx = null;
-        foreach (var s in secs)
-        {
-            if (s.Type == 7 && s.Id == FONT_DTP_SECTION_ID && s.Data.Length > 0x30 && U32(s.Data, 0) == FONT_TEX_SECTION_ID) dtp = s;
-            if (s.Type == 5 && s.Id == FONT_TEX_SECTION_ID) tx = s;
-        }
-        if (dtp == null || tx == null) throw new Exception("generalbank にフォントが見つかりません");
-        // グリフ表: 元のヘッダ＋ボタン記号（U+1800～18FF）の元エントリ＋日本語グリフ
-        int oldN = (int)U32(dtp.Data, 0x0c);
-        var ents = new SortedDictionary<uint, byte[]>();
-        for (int i = 0; i < oldN; i++)
-        {
-            int o = 0x30 + i * 12;
-            if (o + 12 > dtp.Data.Length) break;
-            uint cp = U32(dtp.Data, o);
-            if (cp >= 0x1800 && cp <= 0x18ff)
-            {
-                var e = new byte[12]; Buffer.BlockCopy(dtp.Data, o, e, 0, 12); ents[cp] = e;
-            }
-        }
-        for (int o = 0; o + 12 <= glyphs.Length; o += 12)
-        {
-            uint cp = U32(glyphs, o);
-            var e = new byte[12]; Buffer.BlockCopy(glyphs, o, e, 0, 12); ents[cp] = e;
-        }
-        var nd = new byte[0x30 + ents.Count * 12];
-        Buffer.BlockCopy(dtp.Data, 0, nd, 0, 0x30);
-        W32(nd, 0x0c, (uint)ents.Count);
-        nd[0x14] = 0; nd[0x15] = 0; // 横の字間 0（字間はグリフ幅に含めてある）
-        int k = 0x30;
-        foreach (var kv in ents) { Buffer.BlockCopy(kv.Value, 0, nd, k, 12); k += 12; }
-        dtp.Data = nd; dtp.Size = (uint)nd.Length;
-        tx.Data = tex; tx.Size = (uint)tex.Length;
-        // 書き戻し
-        var o2 = new MemoryStream();
-        o2.Write(drm, 0, 24);
-        foreach (var s in secs) o2.Write(s.Header, 0, 20);
-        o2.Write(drm, namesPos, (int)(nameSize + padSize));
-        foreach (var s in secs) { o2.Write(s.Reloc, 0, s.Reloc.Length); o2.Write(s.Data, 0, s.Data.Length); }
-        return o2.ToArray();
-    }
-
     // ---------------- locals.bin ----------------
     static string Unescape(string s)
     {
@@ -321,75 +258,196 @@ public static class TruJpPatch
         return b;
     }
 
-    // ---------------- 音声ファイル（字幕入り）----------------
-    class MulMod { public int TextPos; public int OrigLen; public int FramePos; public string Ja; }
-
-    // "lang\rtext\r" の並びから指定の言語を取り除く
-    static byte[] StripLang(byte[] d, int pos, int len, int lang1, int lang2, out string en)
+    // ---------------- DRM ----------------
+    class Drm
     {
-        en = null;
-        var o = new MemoryStream();
-        int p = pos, end = pos + len;
-        while (p < end)
+        public byte[] Head;       // 先頭 24 バイト
+        public List<Section> Secs = new List<Section>();
+        public byte[] Names;      // 名前領域と詰め物
+    }
+
+    static Drm ParseDrm(byte[] drm)
+    {
+        var r = new Drm();
+        r.Head = new byte[24]; Buffer.BlockCopy(drm, 0, r.Head, 0, 24);
+        int cnt = (int)U32(drm, 0x14);
+        uint nameSize = U32(drm, 4), padSize = U32(drm, 8);
+        int p = 24;
+        for (int i = 0; i < cnt; i++)
         {
-            int a = Array.IndexOf(d, (byte)13, p, end - p);
-            if (a < 0) throw new Exception("字幕の形式が想定と違います");
-            int b = Array.IndexOf(d, (byte)13, a + 1, end - a - 1);
-            if (b < 0) throw new Exception("字幕の形式が想定と違います");
-            string tag = Encoding.ASCII.GetString(d, p, a - p);
-            if (tag == "0") en = Encoding.UTF8.GetString(d, a + 1, b - a - 1);
-            if (tag != lang1.ToString() && tag != lang2.ToString()) o.Write(d, p, b + 1 - p);
-            p = b + 1;
+            var s = new Section();
+            Buffer.BlockCopy(drm, p, s.Header, 0, 20);
+            r.Secs.Add(s);
+            p += 20;
         }
+        r.Names = new byte[nameSize + padSize];
+        Buffer.BlockCopy(drm, p, r.Names, 0, r.Names.Length);
+        p += r.Names.Length;
+        foreach (var s in r.Secs)
+        {
+            s.Reloc = new byte[s.RelocSize];
+            Buffer.BlockCopy(drm, p, s.Reloc, 0, s.Reloc.Length); p += s.Reloc.Length;
+            s.Data = new byte[s.Size];
+            Buffer.BlockCopy(drm, p, s.Data, 0, s.Data.Length); p += s.Data.Length;
+        }
+        if (p != drm.Length) throw new Exception("generalbank の形式が想定と違います");
+        return r;
+    }
+
+    static byte[] WriteDrm(Drm r)
+    {
+        var o = new MemoryStream();
+        o.Write(r.Head, 0, 24);
+        foreach (var s in r.Secs) o.Write(s.Header, 0, 20);
+        o.Write(r.Names, 0, r.Names.Length);
+        foreach (var s in r.Secs) { o.Write(s.Reloc, 0, s.Reloc.Length); o.Write(s.Data, 0, s.Data.Length); }
         return o.ToArray();
     }
 
-    static byte[] PatchMul(byte[] d, List<MulMod> mods)
+    // ---------------- フォント ----------------
+    // 元のフォント（ラテン文字など）はそのまま使い、日本語のグリフを足す。全言語で同じフォントを使う。
+    // ・元の字間（4px）は各グリフの幅に焼き込み、フォントの字間は 0 にする（改行位置の目印 0x1E を幅 0 にするため）。
+    //   そのため元のグリフは右に 4px の透明な列を付けて、新しいテクスチャの上端に並べ直す。
+    // ・ボタン記号（U+1800～18FF）は別のテクスチャを指すので、そのまま残す。
+    static void MergeFont(Drm drm, byte[] jpGlyphs, byte[] jpTex)
     {
-        mods.Sort((a, b) => a.TextPos.CompareTo(b.TextPos));
-        var o = new MemoryStream();
-        o.Write(d, 0, 0x800);
-        int p = 0x800;
-        int mi = 0;
-        while (p + 16 <= d.Length)
+        Section dtp = null, tx = null;
+        foreach (var s in drm.Secs)
         {
-            uint t = U32(d, p), sz = U32(d, p + 4);
-            int bodyStart = p + 16;
-            int bodyEnd = bodyStart + (int)sz;
-            if (mi < mods.Count && mods[mi].TextPos >= bodyStart && mods[mi].TextPos < bodyEnd)
-            {
-                var m = mods[mi++];
-                if (mi < mods.Count && mods[mi].TextPos < bodyEnd) throw new Exception("1 ブロックに字幕が 2 つあります");
-                int q = m.TextPos - bodyStart, f = m.FramePos - bodyStart;
-                if (U32(d, m.TextPos - 4) != (uint)m.OrigLen) throw new Exception("字幕の長さが一致しません");
-                if (U32(d, m.FramePos) != (uint)(sz - f - 4)) throw new Exception("フレームの長さが一致しません");
-                var body = new MemoryStream();
-                body.Write(d, bodyStart, q);
-                string en;
-                var txt = StripLang(d, m.TextPos, m.OrigLen, JA_LANG, EN_LANG, out en);
-                if (en == null) throw new Exception("英語の字幕が見つかりません");
-                var add = Encoding.UTF8.GetBytes(JA_LANG.ToString() + "\r" + m.Ja + "\r" + EN_LANG.ToString() + "\r" + en + "\r");
-                body.Write(txt, 0, txt.Length);
-                body.Write(add, 0, add.Length);
-                // ゲームは字幕の直後を 16 バイト境界に切り上げた位置を次のフレームの先頭として読む。
-                // そのため詰め物は 0〜15 バイトにする（終端の 0 は付けない。ゲームが自分で付ける）
-                while (body.Length % 16 != 0) body.WriteByte(0);
-                var nb = body.ToArray();
-                W32(nb, q - 4, (uint)(txt.Length + add.Length));
-                W32(nb, f, (uint)(nb.Length - f - 4));
-                var hdr = new byte[16]; Buffer.BlockCopy(d, p, hdr, 0, 16);
-                W32(hdr, 4, (uint)nb.Length);
-                o.Write(hdr, 0, 16); o.Write(nb, 0, nb.Length);
-            }
-            else
-            {
-                o.Write(d, p, 16 + (int)sz);
-            }
-            p = bodyEnd;
+            if (s.Type == 7 && s.Id == FONT_DTP_SECTION_ID && s.Data.Length > 0x30 && U32(s.Data, 0) == FONT_TEX_SECTION_ID) dtp = s;
+            if (s.Type == 5 && s.Id == FONT_TEX_SECTION_ID) tx = s;
         }
-        if (p != d.Length) throw new Exception("音声ファイルの形式が想定と違います");
-        if (mi != mods.Count) throw new Exception("字幕の位置が見つかりません");
-        return o.ToArray();
+        if (dtp == null || tx == null) throw new Exception("generalbank にフォントが見つかりません");
+        if (dtp.Data[0x14] != ORIG_SPACING || dtp.Data[0x15] != 0) throw new Exception("フォントの字間が想定と違います");
+        // 元のテクスチャ（A8R8G8B8）
+        var ot = tx.Data;
+        if (ot[0] != 'P' || ot[1] != 'C' || ot[2] != 'D' || ot[3] != '9' || U32(ot, 4) != 21) throw new Exception("フォントのテクスチャ形式が想定と違います");
+        int ow = BitConverter.ToUInt16(ot, 16), oh = BitConverter.ToUInt16(ot, 18);
+        if (24 + ow * oh * 4 > ot.Length) throw new Exception("フォントのテクスチャの大きさが想定と違います");
+        // 日本語のテクスチャ（DXT5、上端 ORIG_AREA_H 行は空き）
+        if (jpTex[0] != 'P' || jpTex[4] != 'D' || jpTex[7] != '5') throw new Exception("jp_font.pcd の形式が想定と違います");
+        int tw = BitConverter.ToUInt16(jpTex, 16), th = BitConverter.ToUInt16(jpTex, 18);
+        var tex = (byte[])jpTex.Clone();
+
+        // 元のグリフ表（最後のエントリが 1 バイト欠けていることがある）
+        int oldN = (int)U32(dtp.Data, 0x0c);
+        var od = new byte[0x30 + oldN * 12];
+        Buffer.BlockCopy(dtp.Data, 0, od, 0, Math.Min(dtp.Data.Length, od.Length));
+        var ents = new SortedDictionary<uint, byte[]>();
+        int px = 2, py = 0;
+        var alpha = new byte[tw * ORIG_AREA_H];
+        for (int i = 0; i < oldN; i++)
+        {
+            int o = 0x30 + i * 12;
+            uint cp = U32(od, o);
+            var e = new byte[12]; Buffer.BlockCopy(od, o, e, 0, 12);
+            if (cp >= 0x1800 && cp <= 0x18ff) { ents[cp] = e; continue; }
+            int w = e[4], gx = BitConverter.ToUInt16(e, 6), gy = BitConverter.ToUInt16(e, 8);
+            int nw = w + ORIG_SPACING;
+            if (nw > 255) throw new Exception("グリフの幅が大きすぎます");
+            if (px + nw + GAP > tw) { px = 2; py += ROW_H; }
+            if (py + CELL_H > ORIG_AREA_H) throw new Exception("元のグリフが領域に収まりません");
+            for (int yy = 0; yy < CELL_H; yy++)
+            {
+                int sy = gy + yy;
+                if (sy >= oh) break;
+                for (int xx = 0; xx < w; xx++)
+                {
+                    int sx = gx + xx;
+                    if (sx >= ow) break;
+                    alpha[(py + yy) * tw + px + xx] = ot[24 + (sy * ow + sx) * 4 + 3];
+                }
+            }
+            e[4] = (byte)nw;
+            e[6] = (byte)px; e[7] = (byte)(px >> 8);
+            e[8] = (byte)py; e[9] = (byte)(py >> 8);
+            ents[cp] = e;
+            px += nw + GAP;
+        }
+        // 日本語のグリフ（元のフォントにある文字は元のものを使う）
+        for (int o = 0; o + 12 <= jpGlyphs.Length; o += 12)
+        {
+            uint cp = U32(jpGlyphs, o);
+            if (ents.ContainsKey(cp)) continue;
+            var e = new byte[12]; Buffer.BlockCopy(jpGlyphs, o, e, 0, 12); ents[cp] = e;
+        }
+        // 上端の領域を DXT5（白＋アルファ）にして書き込む
+        EncodeDxt5White(alpha, tw, ORIG_AREA_H, tex, 24);
+
+        var nd = new byte[0x30 + ents.Count * 12];
+        Buffer.BlockCopy(od, 0, nd, 0, 0x30);
+        W32(nd, 0x0c, (uint)ents.Count);
+        nd[0x14] = 0; nd[0x15] = 0; // 字間 0（字間はグリフ幅に含めてある）
+        int k = 0x30;
+        foreach (var kv in ents) { Buffer.BlockCopy(kv.Value, 0, nd, k, 12); k += 12; }
+        dtp.Data = nd; dtp.Size = (uint)nd.Length;
+        tx.Data = tex; tx.Size = (uint)tex.Length;
+    }
+
+    // 白一色＋アルファの DXT5。alpha: w×h（h は 4 の倍数）。dst の pos から w/4 ブロック幅で並ぶテクスチャの上端に書く
+    static void EncodeDxt5White(byte[] alpha, int w, int h, byte[] dst, int pos)
+    {
+        var blk = new int[16];
+        var lv = new int[8];
+        for (int by = 0; by < h / 4; by++)
+            for (int bx = 0; bx < w / 4; bx++)
+            {
+                int a0 = 0, a1 = 255;
+                for (int i = 0; i < 16; i++)
+                {
+                    int v = alpha[(by * 4 + i / 4) * w + bx * 4 + i % 4];
+                    blk[i] = v;
+                    if (v > a0) a0 = v;
+                    if (v < a1) a1 = v;
+                }
+                ulong bits = 0;
+                if (a0 != a1)
+                {
+                    lv[0] = a0; lv[1] = a1;
+                    for (int t = 1; t <= 6; t++) lv[1 + t] = ((7 - t) * a0 + t * a1) / 7;
+                    for (int i = 0; i < 16; i++)
+                    {
+                        int best = 0, bd = 1000;
+                        for (int t = 0; t < 8; t++) { int dd = Math.Abs(blk[i] - lv[t]); if (dd < bd) { bd = dd; best = t; } }
+                        bits |= (ulong)best << (3 * i);
+                    }
+                }
+                int o = pos + (by * (w / 4) + bx) * 16;
+                dst[o] = (byte)a0; dst[o + 1] = (byte)a1;
+                for (int i = 0; i < 6; i++) dst[o + 2 + i] = (byte)(bits >> (8 * i));
+                dst[o + 8] = 0xff; dst[o + 9] = 0xff; dst[o + 10] = 0xff; dst[o + 11] = 0xff;
+                dst[o + 12] = 0; dst[o + 13] = 0; dst[o + 14] = 0; dst[o + 15] = 0;
+            }
+    }
+
+    // ---------------- オプション画面のスクリプト ----------------
+    // 言語の切り替え順に日本語（5）を入れる。使われていない言語（ポーランド語 7・ハンガリー語 12）の分岐を使う。
+    //   右: … 西 4 → 蘭 11 → 日 5 → 英 0   左: 英 0 → 日 5 → 蘭 11 → 西 4 …
+    //   言語名の表示: 言語 12 用のラベル（テキスト 118）を言語 5 で表示する
+    static readonly int[,] SCRIPT_EDITS = {
+        // 位置, 元の値, 新しい値（いずれも op03 の即値）
+        { 0x2620, 0, 5 },   // 右: 蘭 11 の次 → 5
+        { 0x264C, 7, 5 },   // 右: 7 の分岐 → 5 の分岐に
+        { 0x266C, 10, 0 },  //     その次 → 英 0
+        { 0x29F4, 11, 5 },  // 左: 英 0 の次 → 5
+        { 0x28F4, 7, 5 },   // 左: 7 の分岐 → 5 の分岐に
+        { 0x2914, 12, 11 }, //     その次 → 蘭 11
+        { 0x0DF0, 12, 5 },  // ラベル: 12 の分岐 → 5 の分岐に
+    };
+
+    static void PatchOptionsScript(Drm drm)
+    {
+        Section sc = null;
+        foreach (var s in drm.Secs) if (s.Type == 8 && s.Id == OPTIONS_SCRIPT_ID) sc = s;
+        if (sc == null) throw new Exception("オプション画面のスクリプトが見つかりません");
+        for (int i = 0; i < SCRIPT_EDITS.GetLength(0); i++)
+        {
+            int pos = SCRIPT_EDITS[i, 0];
+            uint want = 0x03000000u | (uint)SCRIPT_EDITS[i, 1];
+            if (U32(sc.Data, pos) != want) throw new Exception("オプション画面のスクリプトが想定と違います（位置 0x" + pos.ToString("x") + "）");
+        }
+        for (int i = 0; i < SCRIPT_EDITS.GetLength(0); i++)
+            W32(sc.Data, SCRIPT_EDITS[i, 0], 0x03000000u | (uint)SCRIPT_EDITS[i, 2]);
     }
 
     // ---------------- メイン ----------------
@@ -400,25 +458,31 @@ public static class TruJpPatch
         log("元の patch.000 を読み込んでいます…");
         var pidx = ReadIndex(origPatch);
         var bidx = ReadIndex(big0);
+        foreach (var e in pidx) if ((e.Mask & 0xffffe000) == 0 || e.Mask == MASK_JA) throw new Exception("バックアップの patch.000 が元のものではありません（日本語化済みのファイルです）");
         var news = new List<NewEntry>();
-        byte[] enLocals = null, nlLocals = null, genBank = null;
-        NewEntry jaSlot = null, enSlot = null;
+        byte[] enLocals = null;
+        NewEntry genBank = null;
+        int nLocals = 0;
+        var label = new Dictionary<int, string> { { LABEL_JA_ID, LABEL_JA } };
         foreach (var e in pidx)
         {
             var ne = new NewEntry();
             ne.Hash = e.Hash; ne.Mask = e.Mask; ne.SrcFile = origPatch; ne.SrcPos = (long)e.Offset * 0x800; ne.SrcSize = e.Size;
-            if (e.Hash == HASH_LOCALS && e.Mask == MASK_EN_LOCALS) { enLocals = ReadFrom(origPatch, ne.SrcPos, e.Size); jaSlot = ne; }
-            if (e.Hash == HASH_LOCALS && e.Mask == MASK_NL_LOCALS) { nlLocals = ReadFrom(origPatch, ne.SrcPos, e.Size); enSlot = ne; }
-            if (e.Hash == HASH_GENERALBANK)
+            if (e.Hash == HASH_LOCALS)
             {
-                genBank = ReadFrom(origPatch, ne.SrcPos, e.Size);
-                ne.Mask &= ~MASK_EN_LOCALS; // 英語の枠のフォントは日本語用に差し替える
+                // 各言語のテキスト: 言語名 118 を「日本語」にし、日本語（ビット 5）には使わせない
+                var d = ReadFrom(origPatch, ne.SrcPos, e.Size);
+                if (e.Mask == MASK_EN_LOCALS) enLocals = d;
+                ne.Data = BuildLocals(d, label);
+                ne.Mask &= ~JA_BIT;
+                nLocals++;
             }
+            if (e.Hash == HASH_GENERALBANK) genBank = ne;
             news.Add(ne);
         }
-        if (enLocals == null || nlLocals == null || genBank == null) throw new Exception("patch.000 に必要なファイルがありません（GOG 版の patch.000 か確認してください）");
+        if (enLocals == null || genBank == null || nLocals < 6) throw new Exception("patch.000 に必要なファイルがありません（GOG 版の patch.000 か確認してください）");
 
-        // 1. locals.bin（日本語）
+        // 1. locals.bin（日本語、言語 5 専用）
         log("日本語テキストを作っています…");
         var ja = new Dictionary<int, string>();
         foreach (var line in File.ReadAllLines(Path.Combine(dataDir, "ja_locals.txt"), Encoding.UTF8))
@@ -427,74 +491,39 @@ public static class TruJpPatch
             int tab = line.IndexOf('\t');
             ja[int.Parse(line.Substring(0, tab))] = Unescape(line.Substring(tab + 1));
         }
-        ja[LABEL_EN_ID] = "Japanese"; // メニューの言語名（英語用フォントでも表示できるよう英字）
-        jaSlot.Data = BuildLocals(enLocals, ja);
-        // 英語はオランダ語の枠へ。ファイル先頭の番号はオランダ語のものを残す
-        var enMoved = BuildLocals(enLocals, new Dictionary<int, string> { { LABEL_NL_ID, "English" } });
-        W32(enMoved, 0, U32(nlLocals, 0));
-        enSlot.Data = enMoved;
+        ja[LABEL_JA_ID] = LABEL_JA;
+        var jaLocals = BuildLocals(enLocals, ja);
+        W32(jaLocals, 0, (uint)JA_LANG);
+        news.Add(new NewEntry { Hash = HASH_LOCALS, Mask = MASK_JA, Data = jaLocals });
 
-        // 2. generalbank（日本語フォント入り）
-        log("日本語フォントを組み込んでいます…");
-        var drm = CdrmUnpack(genBank);
-        var glyphs = File.ReadAllBytes(Path.Combine(dataDir, "jp_glyphs.bin"));
-        var tex = File.ReadAllBytes(Path.Combine(dataDir, "jp_font.pcd"));
-        var drm2 = ReplaceFont(drm, glyphs, tex);
-        news.Add(new NewEntry { Hash = HASH_GENERALBANK, Mask = MASK_EN_LOCALS, Data = CdrmPack(drm2) });
+        // 2. generalbank（日本語を足したフォント、言語の切り替え順）。全言語で共通
+        log("フォントとオプション画面を書き換えています…");
+        var drm = ParseDrm(CdrmUnpack(ReadFrom(origPatch, genBank.SrcPos, genBank.SrcSize)));
+        MergeFont(drm, File.ReadAllBytes(Path.Combine(dataDir, "jp_glyphs.bin")), File.ReadAllBytes(Path.Combine(dataDir, "jp_font.pcd")));
+        PatchOptionsScript(drm);
+        genBank.Data = CdrmPack(WriteDrm(drm));
 
-        // 3. ムービー字幕（prevontr.sch）
+        // 3. あらすじムービーの字幕（prevontr.sch）に lang_japanese の行を足す
         Entry schE = null;
         foreach (var e in bidx) if (e.Hash == HASH_PREVONTR_SCH) schE = e;
-        if (schE != null)
+        if (schE == null) throw new Exception("bigfile に prevontr.sch がありません");
         {
             string f; long pos; BigLocate(gameDir, schE, out f, out pos);
             var sch = ReadFrom(f, pos, schE.Size);
             var jaLine = File.ReadAllText(Path.Combine(dataDir, "ja_sch.txt"), Encoding.UTF8).TrimEnd('\r', '\n');
             var s = Encoding.UTF8.GetString(sch);
             var lines = new List<string>(s.TrimEnd('\r', '\n').Split(new string[] { "\r\n" }, StringSplitOptions.None));
-            string enLine = lines.Find(x => x.StartsWith("lang_english "));
-            if (enLine == null) throw new Exception("prevontr.sch に英語の行がありません");
-            lines.RemoveAll(x => x.StartsWith("lang_english ") || x.StartsWith("lang_dutch "));
-            lines.Add(jaLine.Replace("lang_japanese ", "lang_english "));
-            lines.Add("lang_dutch " + enLine.Substring("lang_english ".Length));
+            if (lines.Find(x => x.StartsWith("lang_english ")) == null) throw new Exception("prevontr.sch に英語の行がありません");
+            lines.RemoveAll(x => x.StartsWith("lang_japanese "));
+            lines.Add(jaLine);
             s = string.Join("\r\n", lines.ToArray()) + "\r\n";
-            news.Add(new NewEntry { Hash = HASH_PREVONTR_SCH, Mask = 0xffffffff, Data = new UTF8Encoding(false).GetBytes(s) });
+            news.Add(new NewEntry { Hash = HASH_PREVONTR_SCH, Mask = schE.Mask, Data = new UTF8Encoding(false).GetBytes(s) });
         }
+        // ムービーの字幕は DLL（TombRaiderUnderworld_JP.asi）が表示のときに足す（音声ファイルは書き換えない）
 
-        // 4. 字幕入りの音声ファイル（英語）に日本語の字幕を追加
-        var mulMods = new Dictionary<uint, List<MulMod>>();
-        var mulSize = new Dictionary<uint, uint>();
-        foreach (var line in File.ReadAllLines(Path.Combine(dataDir, "ja_mul.txt"), Encoding.UTF8))
-        {
-            if (line.Length == 0 || line[0] == '#') continue;
-            var c = line.Split(new char[] { '\t' }, 6);
-            uint h = Convert.ToUInt32(c[0], 16);
-            var m = new MulMod();
-            m.TextPos = int.Parse(c[2]); m.OrigLen = int.Parse(c[3]); m.FramePos = int.Parse(c[4]);
-            m.Ja = Unescape(c[5]);
-            if (!mulMods.ContainsKey(h)) { mulMods[h] = new List<MulMod>(); mulSize[h] = uint.Parse(c[1]); }
-            mulMods[h].Add(m);
-        }
-        int done = 0;
-        foreach (var e in bidx)
-        {
-            if (e.Mask != MASK_EN_VOICE || !mulMods.ContainsKey(e.Hash)) continue;
-            if (e.Size != mulSize[e.Hash]) throw new Exception("音声ファイルの大きさが想定と違います: " + e.Hash.ToString("x8"));
-            string f; long pos; BigLocate(gameDir, e, out f, out pos);
-            var d = ReadFrom(f, pos, e.Size);
-            var nd = PatchMul(d, mulMods[e.Hash]);
-            // 大きいので一時ファイルに書いておく
-            var tmp = outPatch + ".tmp_" + e.Hash.ToString("x8");
-            File.WriteAllBytes(tmp, nd);
-            news.Add(new NewEntry { Hash = e.Hash, Mask = MASK_EN_VOICE, SrcFile = tmp, SrcPos = 0, SrcSize = (uint)nd.Length });
-            done++;
-            if (done % 50 == 0) log("字幕を追加しています… " + done + " / " + mulMods.Count);
-        }
-        if (done != mulMods.Count) throw new Exception("字幕入りの音声ファイルが一部見つかりません（" + done + " / " + mulMods.Count + "）");
-
-        // 5. patch.000 を書き出す
+        // 4. patch.000 を書き出す
         log("新しい patch.000 を書き出しています…");
-        news.Sort((a, b) => a.Hash.CompareTo(b.Hash)); // List.Sort は不安定だが同じハッシュの順番は問わない
+        news.Sort((a, b) => a.Hash.CompareTo(b.Hash)); // 同じハッシュの順番は問わない（マスクが重ならない）
         int n = news.Count;
         long hdr = 4 + 4L * n + 16L * n;
         long pos0 = (hdr + 0x7ff) & ~0x7ffL;
@@ -522,7 +551,6 @@ public static class TruJpPatch
             for (int i = 0; i < n; i++) { w.Write(sizes[i]); w.Write(offs[i]); w.Write(news[i].Mask); w.Write(0); }
             w.Flush();
         }
-        foreach (var ne in news) if (ne.SrcFile != null && ne.SrcFile != origPatch) File.Delete(ne.SrcFile);
         if (File.Exists(outPatch)) File.Delete(outPatch);
         File.Move(tmpOut, outPatch);
         log("patch.000 を書き出しました（" + n + " ファイル）");
